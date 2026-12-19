@@ -84,12 +84,10 @@ export class GeminiLiveClient implements RealtimeVoiceClient {
 
     const payload = {
       realtimeInput: {
-        mediaChunks: [
-          {
-            mimeType: "audio/pcm;rate=16000",
-            data: pcm16kBase64,
-          },
-        ],
+        audio: {
+          mimeType: "audio/pcm;rate=16000",
+          data: pcm16kBase64,
+        },
       },
     };
 
@@ -149,22 +147,28 @@ export class GeminiLiveClient implements RealtimeVoiceClient {
           ? this.model
           : `models/${this.model}`;
 
+        const generationConfig: Record<string, unknown> = {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: this.voiceName,
+              },
+            },
+          },
+        };
+
+        // Only Gemini 2.5 native audio models support thinkingBudget: 0; Gemini 3.8/4 Live reject it.
+        if (this.model.includes("2.5")) {
+          generationConfig.thinkingConfig = {
+            thinkingBudget: 0,
+          };
+        }
+
         const setupMessage = {
           setup: {
             model: modelPath,
-            generationConfig: {
-              responseModalities: ["AUDIO"],
-              thinkingConfig: {
-                thinkingBudget: 0,
-              },
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: {
-                    voiceName: this.voiceName,
-                  },
-                },
-              },
-            },
+            generationConfig,
             realtimeInputConfig: {
               automaticActivityDetection: {
                 disabled: false,

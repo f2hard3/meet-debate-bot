@@ -7,7 +7,7 @@ const envSchema = z.object({
     .string()
     .trim()
     .min(1)
-    .default("gemini-2.5-flash-native-audio-preview-12-2025"),
+    .default("gemini-4-live"),
   GEMINI_VOICE_NAME: z.string().trim().min(1).default("Puck"),
   BOT_NAME: z.string().trim().min(1).default("Alex"),
   DEBATE_TOPIC: z

@@ -320,6 +320,16 @@
           </div>
 
           <label>
+            Gemini Live 모델
+            <select id="modelName">
+              <option value="gemini-4-live">gemini-4-live (가장 빠름 · 추천)</option>
+              <option value="gemini-2.5-flash-native-audio-preview-12-2025">
+                gemini-2.5-flash-native-audio-preview-12-2025 (안정 백업)
+              </option>
+            </select>
+          </label>
+
+          <label>
             오늘의 토론 주제
             <input
               id="topic"
@@ -391,6 +401,7 @@
       const meetingUrlInput = document.getElementById("meetingUrl");
       const botNameInput = document.getElementById("botName");
       const voiceNameInput = document.getElementById("voiceName");
+      const modelNameInput = document.getElementById("modelName");
       const topicInput = document.getElementById("topic");
       const materialsInput = document.getElementById("materials");
       const halfDuplexInput = document.getElementById("halfDuplex");
@@ -437,6 +448,14 @@
             if (["Puck", "Charon", "Kore", "Fenrir", "Aoede"].includes(data.defaults.voiceName)) {
               voiceNameInput.value = data.defaults.voiceName;
             }
+            if (data.defaults.model) {
+              const hasOption = Array.from(modelNameInput.options).some(
+                (opt) => opt.value === data.defaults.model,
+              );
+              if (hasOption) {
+                modelNameInput.value = data.defaults.model;
+              }
+            }
             halfDuplexInput.checked = Boolean(data.defaults.halfDuplex);
             deviceHint.textContent =
               `모델: ${data.defaults.model} · 입력: ${data.defaults.inputDevice} · 출력: ${data.defaults.outputDevice}`;
@@ -473,6 +492,7 @@
               meetingUrl: meetingUrlInput.value.trim(),
               botName: botNameInput.value.trim(),
               voiceName: voiceNameInput.value,
+              model: modelNameInput.value,
               topic: topicInput.value.trim(),
               materials: materialsInput.value.trim(),
               halfDuplex: halfDuplexInput.checked,

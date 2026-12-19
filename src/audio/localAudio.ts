@@ -7,17 +7,18 @@ export interface LocalAudioIOOptions {
   onError?: (error: Error) => void;
 }
 
-const INPUT_SAMPLE_RATE = 16000;
-const OUTPUT_SAMPLE_RATE = 24000;
-// 20ms chunk of 16kHz mono s16le PCM = 320 samples * 2 bytes = 640 bytes
-const INPUT_CHUNK_BYTES = (INPUT_SAMPLE_RATE * 2) / 50;
-
-// Drift-compensated 20ms frames at 24kHz mono s16le = 480 samples * 2 bytes = 960 bytes
+const DEVICE_SAMPLE_RATE = 48000;
 const PLAYBACK_TICK_MS = 20;
-const PLAYBACK_FRAME_BYTES = (OUTPUT_SAMPLE_RATE * 2 * PLAYBACK_TICK_MS) / 1000;
-const SILENCE_FRAME = Buffer.alloc(PLAYBACK_FRAME_BYTES);
-// 40ms prebuffer ONLY at the start of a new turn (snappy start with drift-free clock)
-const PREBUFFER_BYTES = PLAYBACK_FRAME_BYTES * 2;
+
+// 20ms of 48kHz mono s16le = 960 samples * 2 bytes = 1920 bytes
+// Downsamples cleanly 3:1 to 20ms of 16kHz mono s16le (320 samples = 640 bytes)
+const CAPTURE_48K_FRAME_BYTES = (DEVICE_SAMPLE_RATE * 2 * PLAYBACK_TICK_MS) / 1000;
+
+// 20ms of 48kHz mono s16le playback frame = 1920 bytes
+const PLAYBACK_48K_FRAME_BYTES = (DEVICE_SAMPLE_RATE * 2 * PLAYBACK_TICK_MS) / 1000;
+const SILENCE_48K_FRAME = Buffer.alloc(PLAYBACK_48K_FRAME_BYTES);
+// 40ms prebuffer ONLY at the start of a new turn (never mid-turn!)
+const PREBUFFER_48K_BYTES = PLAYBACK_48K_FRAME_BYTES * 2;
 
 export class LocalAudioIO {
   private readonly inputDevice: string;
@@ -30,8 +31,9 @@ export class LocalAudioIO {
   private playbackTimer: NodeJS.Timeout | null = null;
   private nextTickAt = 0;
 
-  private pendingInput: Buffer = Buffer.alloc(0);
-  private outputQueue: Buffer = Buffer.alloc(0);
+  private pendingCapture48k: Buffer = Buffer.alloc(0);
+  private outputQueue48k: Buffer = Buffer.alloc(0);
+  private lastOutputSample = 0;
   private isPrebuffering = true;
   private turnEnded = false;
   private isStopped = false;
@@ -51,6 +53,7 @@ export class LocalAudioIO {
     // Start warm continuous playback immediately so first syllable never stutters.
     this.startPlayback();
 
+    // Capture raw 48kHz directly from BlackHole (no sox `rate` effect buffering!).
     const args = [
       "-q",
       "--buffer",
@@ -61,7 +64,7 @@ export class LocalAudioIO {
       "-t",
       "raw",
       "-r",
-      String(INPUT_SAMPLE_RATE),
+      String(DEVICE_SAMPLE_RATE),
       "-e",
       "signed-integer",
       "-b",
@@ -70,9 +73,6 @@ export class LocalAudioIO {
       "1",
       "-L",
       "-",
-      "rate",
-      "-l",
-      String(INPUT_SAMPLE_RATE),
     ];
 
     const proc = spawn("sox", args, { stdio: ["pipe", "pipe", "pipe"] });
@@ -83,11 +83,12 @@ export class LocalAudioIO {
         return;
       }
 
-      this.pendingInput = Buffer.concat([this.pendingInput, chunk]);
-      while (this.pendingInput.length >= INPUT_CHUNK_BYTES) {
-        const frame = this.pendingInput.subarray(0, INPUT_CHUNK_BYTES);
-        this.pendingInput = this.pendingInput.subarray(INPUT_CHUNK_BYTES);
-        this.onInputChunk(frame.toString("base64"));
+      this.pendingCapture48k = Buffer.concat([this.pendingCapture48k, chunk]);
+      while (this.pendingCapture48k.length >= CAPTURE_48K_FRAME_BYTES) {
+        const frame48k = this.pendingCapture48k.subarray(0, CAPTURE_48K_FRAME_BYTES);
+        this.pendingCapture48k = this.pendingCapture48k.subarray(CAPTURE_48K_FRAME_BYTES);
+        const frame16k = downsample48kTo16k(frame48k);
+        this.onInputChunk(frame16k.toString("base64"));
       }
     });
 
@@ -117,36 +118,40 @@ export class LocalAudioIO {
   }
 
   public writeOutput(pcm24k: Buffer): void {
-    if (this.isStopped || pcm24k.length === 0) {
+    if (this.isStopped || pcm24k.length < 2) {
       return;
     }
 
     this.turnEnded = false;
-    this.outputQueue = Buffer.concat([this.outputQueue, pcm24k]);
-    if (this.isPrebuffering && this.outputQueue.length >= PREBUFFER_BYTES) {
+    const pcm48k = this.upsample24kTo48k(pcm24k);
+    this.outputQueue48k = Buffer.concat([this.outputQueue48k, pcm48k]);
+    if (this.isPrebuffering && this.outputQueue48k.length >= PREBUFFER_48K_BYTES) {
       this.isPrebuffering = false;
     }
   }
 
   public finishTurnOutput(): void {
     this.turnEnded = true;
-    if (this.outputQueue.length > 0) {
+    if (this.outputQueue48k.length > 0) {
       this.isPrebuffering = false;
     } else {
       this.isPrebuffering = true;
+      this.lastOutputSample = 0;
     }
   }
 
   public interruptOutput(): void {
-    this.outputQueue = Buffer.alloc(0);
+    this.outputQueue48k = Buffer.alloc(0);
+    this.lastOutputSample = 0;
     this.isPrebuffering = true;
     this.turnEnded = true;
   }
 
   public stop(): void {
     this.isStopped = true;
-    this.pendingInput = Buffer.alloc(0);
-    this.outputQueue = Buffer.alloc(0);
+    this.pendingCapture48k = Buffer.alloc(0);
+    this.outputQueue48k = Buffer.alloc(0);
+    this.lastOutputSample = 0;
 
     if (this.playbackTimer) {
       clearInterval(this.playbackTimer);
@@ -174,16 +179,16 @@ export class LocalAudioIO {
       return;
     }
 
-    // Use --ignore-length + prime stdin with silence so sox never treats an early short pipe read as EOF.
+    // Feed native 48kHz directly into BlackHole (no sox `rate` effect -> saves ~450ms latency!).
     const args = [
       "-q",
       "--buffer",
-      "8192",
+      "4096",
       "--ignore-length",
       "-t",
       "raw",
       "-r",
-      String(OUTPUT_SAMPLE_RATE),
+      String(DEVICE_SAMPLE_RATE),
       "-e",
       "signed-integer",
       "-b",
@@ -195,15 +200,12 @@ export class LocalAudioIO {
       "-t",
       "coreaudio",
       this.outputDevice,
-      "rate",
-      "-l",
-      "48000",
     ];
 
     const proc = spawn("sox", args, { stdio: ["pipe", "pipe", "pipe"] });
     this.playbackProcess = proc;
-    // Prime pipe with 160ms of silence so sox initializes CoreAudio smoothly without premature EOF.
-    proc.stdin.write(Buffer.alloc(PLAYBACK_FRAME_BYTES * 8));
+    // Prime pipe with 40ms of silence so sox initializes CoreAudio smoothly without adding extra FIFO lag.
+    proc.stdin.write(Buffer.alloc(PLAYBACK_48K_FRAME_BYTES * 2));
 
     proc.stdin.on("error", (error: NodeJS.ErrnoException) => {
       if (error.code !== "EPIPE" && !this.isStopped) {
@@ -242,7 +244,7 @@ export class LocalAudioIO {
       return;
     }
 
-    // Drift-compensated pump: checks every 10ms and emits exact 20ms frames on true wall-clock schedule.
+    // Drift-compensated pump: checks every 10ms and emits exact 20ms 48kHz frames on true wall-clock schedule.
     this.nextTickAt = performance.now();
     this.playbackTimer = setInterval(() => {
       if (this.isStopped) {
@@ -266,7 +268,6 @@ export class LocalAudioIO {
       }
 
       const now = performance.now();
-      // Cap catch-up to 4 frames (80ms) if the event loop paused briefly.
       let framesToWrite = 0;
       while (now >= this.nextTickAt && framesToWrite < 4) {
         this.nextTickAt += PLAYBACK_TICK_MS;
@@ -283,29 +284,68 @@ export class LocalAudioIO {
   }
 
   private writeSingleFrame(stdin: NodeJS.WritableStream): void {
-    if (this.isPrebuffering || this.outputQueue.length === 0) {
-      if (this.turnEnded && this.outputQueue.length === 0) {
+    if (this.isPrebuffering || this.outputQueue48k.length === 0) {
+      if (this.turnEnded && this.outputQueue48k.length === 0) {
         this.isPrebuffering = true;
+        this.lastOutputSample = 0;
       }
-      stdin.write(SILENCE_FRAME);
+      stdin.write(SILENCE_48K_FRAME);
       return;
     }
 
-    if (this.outputQueue.length >= PLAYBACK_FRAME_BYTES) {
-      const frame = this.outputQueue.subarray(0, PLAYBACK_FRAME_BYTES);
-      this.outputQueue = this.outputQueue.subarray(PLAYBACK_FRAME_BYTES);
+    if (this.outputQueue48k.length >= PLAYBACK_48K_FRAME_BYTES) {
+      const frame = this.outputQueue48k.subarray(0, PLAYBACK_48K_FRAME_BYTES);
+      this.outputQueue48k = this.outputQueue48k.subarray(PLAYBACK_48K_FRAME_BYTES);
       stdin.write(frame);
-      if (this.turnEnded && this.outputQueue.length === 0) {
+      if (this.turnEnded && this.outputQueue48k.length === 0) {
         this.isPrebuffering = true;
+        this.lastOutputSample = 0;
       }
     } else {
-      const padded = Buffer.alloc(PLAYBACK_FRAME_BYTES);
-      this.outputQueue.copy(padded, 0);
-      this.outputQueue = Buffer.alloc(0);
+      const padded = Buffer.alloc(PLAYBACK_48K_FRAME_BYTES);
+      this.outputQueue48k.copy(padded, 0);
+      this.outputQueue48k = Buffer.alloc(0);
       if (this.turnEnded) {
         this.isPrebuffering = true;
+        this.lastOutputSample = 0;
       }
       stdin.write(padded);
     }
   }
+
+  // Phase-continuous 2x linear upsample (24kHz -> 48kHz) with zero chunk-boundary clicks.
+  private upsample24kTo48k(pcm24k: Buffer): Buffer {
+    const sampleCount = pcm24k.length >> 1;
+    const out = Buffer.allocUnsafe(sampleCount * 4);
+    let prev = this.lastOutputSample;
+
+    for (let i = 0; i < sampleCount; i += 1) {
+      const sample = pcm24k.readInt16LE(i * 2);
+      out.writeInt16LE((prev + sample) >> 1, i * 4);
+      out.writeInt16LE(sample, i * 4 + 2);
+      prev = sample;
+    }
+
+    this.lastOutputSample = prev;
+    return out;
+  }
+}
+
+// 3-tap boxcar decimation (48kHz -> 16kHz) for clean low-latency speech capture.
+function downsample48kTo16k(pcm48k: Buffer): Buffer {
+  const outSamples = Math.floor(pcm48k.length / 6);
+  const out = Buffer.allocUnsafe(outSamples * 2);
+
+  for (let i = 0; i < outSamples; i += 1) {
+    const offset = i * 6;
+    const avg = Math.round(
+      (pcm48k.readInt16LE(offset) +
+        pcm48k.readInt16LE(offset + 2) +
+        pcm48k.readInt16LE(offset + 4)) /
+        3,
+    );
+    out.writeInt16LE(avg, i * 2);
+  }
+
+  return out;
 }

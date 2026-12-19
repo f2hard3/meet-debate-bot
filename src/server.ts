@@ -32,6 +32,7 @@ const startBodySchema = z.object({
         ? config.GEMINI_VOICE_NAME
         : "Puck") as "Puck" | "Charon" | "Kore" | "Fenrir" | "Aoede",
     ),
+  model: z.string().trim().min(1).max(100).default(config.GEMINI_MODEL),
   halfDuplex: z.boolean().default(config.HALF_DUPLEX),
 });
 
@@ -51,6 +52,7 @@ let activeSessionInfo: {
   botName: string;
   topic: string | undefined;
   voiceName: string;
+  model: string;
   halfDuplex: boolean;
   startedAt: string;
 } | null = null;
@@ -208,12 +210,13 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
 
     await stopActiveSession();
 
-    const { meetingUrl, botName, topic, materials, voiceName, halfDuplex } = parsed.data;
+    const { meetingUrl, botName, topic, materials, voiceName, model, halfDuplex } = parsed.data;
     activeSessionInfo = {
       meetingUrl,
       botName,
       topic: topic && topic.length > 0 ? topic : undefined,
       voiceName,
+      model,
       halfDuplex,
       startedAt: new Date().toISOString(),
     };
@@ -228,7 +231,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     const systemInstruction = buildDebatePanelPrompt(promptOptions);
 
     setStatus("connecting");
-    pushLog("info", `[ui] Starting "${botName}" for ${meetingUrl}`);
+    pushLog("info", `[ui] Starting "${botName}" (${model}) for ${meetingUrl}`);
 
     const bridge = new LocalDebateBridge({
       inputDevice: config.INPUT_DEVICE,
@@ -237,7 +240,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       createVoiceClient: (callbacks) =>
         new GeminiLiveClient({
           apiKey: config.GEMINI_API_KEY,
-          model: config.GEMINI_MODEL,
+          model,
           voiceName,
           systemInstruction,
           callbacks,

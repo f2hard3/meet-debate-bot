@@ -95,7 +95,7 @@ npm start          # 프로덕션 CLI
 | --- | --- | --- | --- |
 | `GEMINI_API_KEY` | 필수 | - | Google AI Studio API 키 |
 | `PORT` | 선택 | `3000` | 웹 대시보드 포트 |
-| `GEMINI_MODEL` | 선택 | `gemini-2.5-flash-native-audio-preview-12-2025` | Gemini Live 모델 ID |
+| `GEMINI_MODEL` | 선택 | `gemini-4-live` | Gemini Live 모델 ID |
 | `GEMINI_VOICE_NAME` | 선택 | `Puck` | 음성 프리셋 (`Puck`, `Charon`, `Kore`, `Fenrir`, `Aoede`) |
 | `BOT_NAME` | 선택 | `Alex` | 토론 패널 호출명 |
 | `DEBATE_TOPIC` | 선택 | - | 기본 토론 주제 |

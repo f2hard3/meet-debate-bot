@@ -95,7 +95,7 @@ npm start          # 本番CLI
 | --- | --- | --- | --- |
 | `GEMINI_API_KEY` | 必須 | - | Google AI Studio APIキー |
 | `PORT` | 任意 | `3000` | Webダッシュボードのポート番号 |
-| `GEMINI_MODEL` | 任意 | `gemini-2.5-flash-native-audio-preview-12-2025` | Gemini LiveモデルID |
+| `GEMINI_MODEL` | 任意 | `gemini-4-live` | Gemini LiveモデルID |
 | `GEMINI_VOICE_NAME` | 任意 | `Puck` | 音声プリセット（`Puck`, `Charon`, `Kore`, `Fenrir`, `Aoede`） |
 | `BOT_NAME` | 任意 | `Alex` | パネリストの呼びかけ名 |
 | `DEBATE_TOPIC` | 任意 | - | デフォルトのディベートテーマ |

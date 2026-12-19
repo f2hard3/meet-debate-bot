@@ -97,7 +97,7 @@ npm start          # Production CLI
 | --- | --- | --- | --- |
 | `GEMINI_API_KEY` | Yes | - | Google AI Studio API key |
 | `PORT` | No | `3000` | Web dashboard HTTP port |
-| `GEMINI_MODEL` | No | `gemini-2.5-flash-native-audio-preview-12-2025` | Gemini Live model ID |
+| `GEMINI_MODEL` | No | `gemini-4-live` | Gemini Live model ID |
 | `GEMINI_VOICE_NAME` | No | `Puck` | Voice preset (`Puck`, `Charon`, `Kore`, `Fenrir`, `Aoede`) |
 | `BOT_NAME` | No | `Alex` | Panelist wake name |
 | `DEBATE_TOPIC` | No | - | Default debate topic |
