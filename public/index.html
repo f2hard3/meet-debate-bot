@@ -214,6 +214,15 @@
         background: var(--accent-hover);
       }
 
+      .btn-warn {
+        background: #b7791f;
+        color: #fff;
+        flex: 0.7;
+      }
+      .btn-warn:hover:not(:disabled) {
+        background: #d69e2e;
+      }
+
       .btn-danger {
         background: var(--danger);
         color: #fff;
@@ -355,6 +364,9 @@
             <button type="submit" class="btn-primary" id="startBtn">
               시작 &amp; Meet 창 열기
             </button>
+            <button type="button" class="btn-warn" id="interruptBtn" disabled title="단축키: Esc">
+              말 끊기 (Esc)
+            </button>
             <button type="button" class="btn-danger" id="stopBtn" disabled>
               중지 / 나가기
             </button>
@@ -391,6 +403,7 @@
 
       const form = document.getElementById("startForm");
       const startBtn = document.getElementById("startBtn");
+      const interruptBtn = document.getElementById("interruptBtn");
       const stopBtn = document.getElementById("stopBtn");
       const statusBadge = document.getElementById("statusBadge");
       const statusText = document.getElementById("statusText");
@@ -411,6 +424,7 @@
         statusText.textContent = statusLabels[status] || status;
         const active = ["connecting", "joining_meet", "listening", "speaking"].includes(status);
         startBtn.disabled = active;
+        interruptBtn.disabled = status !== "speaking";
         stopBtn.disabled = !active;
       }
 
@@ -506,6 +520,28 @@
         } catch (err) {
           showError(err.message);
           startBtn.disabled = false;
+        }
+      });
+
+      async function triggerInterrupt() {
+        if (interruptBtn.disabled) return;
+        interruptBtn.disabled = true;
+        try {
+          await fetch("/api/interrupt", { method: "POST" });
+        } catch (err) {
+          showError("말 끊기 요청 중 오류가 발생했습니다.");
+        }
+      }
+
+      interruptBtn.addEventListener("click", triggerInterrupt);
+
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !interruptBtn.disabled) {
+          const tag = document.activeElement?.tagName;
+          if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+            e.preventDefault();
+            void triggerInterrupt();
+          }
         }
       });
 

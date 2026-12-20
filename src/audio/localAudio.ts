@@ -3,7 +3,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 export interface LocalAudioIOOptions {
   inputDevice: string;
   outputDevice: string;
-  onInputChunk: (pcm16kBase64: string) => void;
+  onInputChunk: (pcm16kBase64: string, rms: number) => void;
+  onPlaybackDrain?: () => void;
   onError?: (error: Error) => void;
 }
 
@@ -23,7 +24,8 @@ const PREBUFFER_48K_BYTES = PLAYBACK_48K_FRAME_BYTES * 2;
 export class LocalAudioIO {
   private readonly inputDevice: string;
   private readonly outputDevice: string;
-  private readonly onInputChunk: (pcm16kBase64: string) => void;
+  private readonly onInputChunk: (pcm16kBase64: string, rms: number) => void;
+  private readonly onPlaybackDrain: (() => void) | undefined;
   private readonly onError: ((error: Error) => void) | undefined;
 
   private captureProcess: ChildProcessWithoutNullStreams | null = null;
@@ -35,13 +37,15 @@ export class LocalAudioIO {
   private outputQueue48k: Buffer = Buffer.alloc(0);
   private lastOutputSample = 0;
   private isPrebuffering = true;
-  private turnEnded = false;
+  private turnEnded = true;
+  private drainNotified = true;
   private isStopped = false;
 
   constructor(options: LocalAudioIOOptions) {
     this.inputDevice = options.inputDevice;
     this.outputDevice = options.outputDevice;
     this.onInputChunk = options.onInputChunk;
+    this.onPlaybackDrain = options.onPlaybackDrain;
     this.onError = options.onError;
   }
 
@@ -87,8 +91,8 @@ export class LocalAudioIO {
       while (this.pendingCapture48k.length >= CAPTURE_48K_FRAME_BYTES) {
         const frame48k = this.pendingCapture48k.subarray(0, CAPTURE_48K_FRAME_BYTES);
         this.pendingCapture48k = this.pendingCapture48k.subarray(CAPTURE_48K_FRAME_BYTES);
-        const frame16k = downsample48kTo16k(frame48k);
-        this.onInputChunk(frame16k.toString("base64"));
+        const { pcm16k, rms } = downsample48kTo16kWithRms(frame48k);
+        this.onInputChunk(pcm16k.toString("base64"), rms);
       }
     });
 
@@ -117,12 +121,17 @@ export class LocalAudioIO {
     });
   }
 
+  public isPlayingAudio(): boolean {
+    return !this.drainNotified || this.outputQueue48k.length > 0;
+  }
+
   public writeOutput(pcm24k: Buffer): void {
     if (this.isStopped || pcm24k.length < 2) {
       return;
     }
 
     this.turnEnded = false;
+    this.drainNotified = false;
     const pcm48k = this.upsample24kTo48k(pcm24k);
     this.outputQueue48k = Buffer.concat([this.outputQueue48k, pcm48k]);
     if (this.isPrebuffering && this.outputQueue48k.length >= PREBUFFER_48K_BYTES) {
@@ -135,8 +144,7 @@ export class LocalAudioIO {
     if (this.outputQueue48k.length > 0) {
       this.isPrebuffering = false;
     } else {
-      this.isPrebuffering = true;
-      this.lastOutputSample = 0;
+      this.notifyDrainedIfNeeded();
     }
   }
 
@@ -145,6 +153,7 @@ export class LocalAudioIO {
     this.lastOutputSample = 0;
     this.isPrebuffering = true;
     this.turnEnded = true;
+    this.drainNotified = true;
   }
 
   public stop(): void {
@@ -152,6 +161,7 @@ export class LocalAudioIO {
     this.pendingCapture48k = Buffer.alloc(0);
     this.outputQueue48k = Buffer.alloc(0);
     this.lastOutputSample = 0;
+    this.drainNotified = true;
 
     if (this.playbackTimer) {
       clearInterval(this.playbackTimer);
@@ -171,6 +181,15 @@ export class LocalAudioIO {
         proc.stdin.end();
       }
       proc.kill("SIGTERM");
+    }
+  }
+
+  private notifyDrainedIfNeeded(): void {
+    this.isPrebuffering = true;
+    this.lastOutputSample = 0;
+    if (!this.drainNotified) {
+      this.drainNotified = true;
+      this.onPlaybackDrain?.();
     }
   }
 
@@ -286,8 +305,7 @@ export class LocalAudioIO {
   private writeSingleFrame(stdin: NodeJS.WritableStream): void {
     if (this.isPrebuffering || this.outputQueue48k.length === 0) {
       if (this.turnEnded && this.outputQueue48k.length === 0) {
-        this.isPrebuffering = true;
-        this.lastOutputSample = 0;
+        this.notifyDrainedIfNeeded();
       }
       stdin.write(SILENCE_48K_FRAME);
       return;
@@ -298,16 +316,14 @@ export class LocalAudioIO {
       this.outputQueue48k = this.outputQueue48k.subarray(PLAYBACK_48K_FRAME_BYTES);
       stdin.write(frame);
       if (this.turnEnded && this.outputQueue48k.length === 0) {
-        this.isPrebuffering = true;
-        this.lastOutputSample = 0;
+        this.notifyDrainedIfNeeded();
       }
     } else {
       const padded = Buffer.alloc(PLAYBACK_48K_FRAME_BYTES);
       this.outputQueue48k.copy(padded, 0);
       this.outputQueue48k = Buffer.alloc(0);
       if (this.turnEnded) {
-        this.isPrebuffering = true;
-        this.lastOutputSample = 0;
+        this.notifyDrainedIfNeeded();
       }
       stdin.write(padded);
     }
@@ -331,10 +347,11 @@ export class LocalAudioIO {
   }
 }
 
-// 3-tap boxcar decimation (48kHz -> 16kHz) for clean low-latency speech capture.
-function downsample48kTo16k(pcm48k: Buffer): Buffer {
+// 3-tap boxcar decimation (48kHz -> 16kHz) + RMS energy in a single pass.
+function downsample48kTo16kWithRms(pcm48k: Buffer): { pcm16k: Buffer; rms: number } {
   const outSamples = Math.floor(pcm48k.length / 6);
-  const out = Buffer.allocUnsafe(outSamples * 2);
+  const pcm16k = Buffer.allocUnsafe(outSamples * 2);
+  let sumSq = 0;
 
   for (let i = 0; i < outSamples; i += 1) {
     const offset = i * 6;
@@ -344,8 +361,10 @@ function downsample48kTo16k(pcm48k: Buffer): Buffer {
         pcm48k.readInt16LE(offset + 4)) /
         3,
     );
-    out.writeInt16LE(avg, i * 2);
+    pcm16k.writeInt16LE(avg, i * 2);
+    sumSq += avg * avg;
   }
 
-  return out;
+  const rms = outSamples > 0 ? Math.sqrt(sumSq / outSamples) : 0;
+  return { pcm16k, rms };
 }

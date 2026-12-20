@@ -31,6 +31,10 @@ interface GeminiServerMessage {
     newHandle?: string;
     resumable?: boolean;
   };
+  voiceActivity?: {
+    type?: string;
+    audioOffset?: string;
+  };
   goAway?: {
     timeLeft?: string;
   };
@@ -218,6 +222,10 @@ export class GeminiLiveClient implements RealtimeVoiceClient {
           );
           this.scheduleReconnect();
           return;
+        }
+
+        if (message.voiceActivity?.type === "ACTIVITY_START") {
+          this.callbacks.onUserSpeechStart?.();
         }
 
         const serverContent = message.serverContent;

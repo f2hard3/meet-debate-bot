@@ -292,6 +292,12 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     return;
   }
 
+  if (method === "POST" && url.pathname === "/api/interrupt") {
+    const interrupted = activeBridge?.interruptPlayback("manual button") ?? false;
+    sendJson(res, 200, { ok: true, interrupted, status: currentStatus });
+    return;
+  }
+
   if (method === "POST" && url.pathname === "/api/stop") {
     pushLog("info", "[ui] Stopping bot and closing Meet browser...");
     await stopActiveSession();
